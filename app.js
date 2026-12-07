@@ -345,7 +345,7 @@ const todayISO = () => {
  * static host.
  */
 /** Shown on the Setup screen so a stale phone can be identified from a distance. */
-const BUILD = 'v81';
+const BUILD = 'v82';
 
 const BASE = new URL('.', document.baseURI).href;
 
@@ -604,7 +604,26 @@ async function sync({ quiet = false } = {}) {
     // The program is 25KB and rarely changes. Sending it on every sync made
     // each one slow for no reason, so it goes up only when it differs.
     const programHash = hashOf(state.boot);
-    const sendProgram = Boolean(state.boot) && programHash !== state.syncedProgramHash;
+
+    /**
+     * A phone that has never been in step with the cloud does not upload first.
+     *
+     * This sent the program whenever its hash differed from the last one sent,
+     * and a phone that has never sent one has no last hash — so a replacement
+     * phone, which builds the factory program locally in order to work with no
+     * signal, uploaded that factory program **over the real one** within a
+     * second of signing in. It happened: six edited days, thirty-three custom
+     * lifts and five gyms were replaced in the cloud by the seed, by the one
+     * device the comment above says the upload exists for.
+     *
+     * So the first sync looks before it speaks. With no recorded hash, the
+     * upload is skipped and the pull below decides: take the account's program
+     * if it has one, or mark this phone's copy as the one to send next time if
+     * it does not.
+     */
+    const neverSynced = !state.syncedProgramHash;
+    const hadNothing = state.sessions.length === 0;
+    const sendProgram = Boolean(state.boot) && !neverSynced && programHash !== state.syncedProgramHash;
 
     const res = await fetch(api('/api/sync'), {
       method: 'POST',
@@ -706,10 +725,31 @@ async function sync({ quiet = false } = {}) {
         await db.setMeta('metrics', merged);
       }
 
-      // A brand new phone has no program of its own; take the stored one.
-      if (!state.boot && remote.program) {
+      /**
+       * A phone new to this account takes the account's program.
+       *
+       * This read `if (!state.boot && remote.program)`, which a phone that has
+       * booted can never satisfy: the seed is built locally on first launch, so
+       * `state.boot` always exists by the time anybody signs in. The adoption
+       * was unreachable for the replacement phone it was written for.
+       *
+       * "New to this account" is: never synced a program, and nothing logged
+       * here before this pull. The second half is what protects somebody who
+       * trained on this phone signed-out and then signed in — their program has
+       * workouts behind it and is not the cloud's to replace.
+       *
+       * Either way the hash is recorded, so the next sync knows where it stands:
+       * the adopted copy is in step and must not be echoed straight back, and a
+       * phone with nothing to adopt is marked as owing the cloud its own.
+       */
+      if (remote.program && (!state.boot || (neverSynced && hadNothing))) {
         await updateBoot(remote.program);
+        state.syncedProgramHash = hashOf(state.boot);
+        await db.setMeta('programHash', state.syncedProgramHash);
         changed = true;
+      } else if (neverSynced) {
+        state.syncedProgramHash = 'never-uploaded';
+        await db.setMeta('programHash', state.syncedProgramHash);
       }
 
       /**
