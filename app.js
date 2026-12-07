@@ -5208,6 +5208,9 @@ function readDayRow(root) {
  * tracked separately so the next pull cannot hand the bad value back.
  */
 async function saveDay(date, values) {
+  // The draft as it stood when Save was pressed. See the end of this function.
+  const draftAtStart = state.dayDraft;
+
   const bad = DAY_FIELDS.filter((f) => {
     const raw = String(values[f.name] ?? '').trim();
     return raw && makeMetric(f.name, raw, date) === null;
@@ -5240,8 +5243,27 @@ async function saveDay(date, values) {
   await db.setMeta('metrics', state.metrics);
   await db.setMeta('metricDeletions', state.metricDeletions ?? []);
 
-  // Saved, so the draft has served its purpose and the stored values take over.
-  if (state.dayDraft?.date === date) state.dayDraft = null;
+  /**
+   * Saved, so the draft has served its purpose - **if it is still the draft
+   * that was saved.**
+   *
+   * This cleared whatever draft existed for the date once the writes above had
+   * finished, and those writes are awaited. Anything typed between pressing
+   * Save and the save completing was therefore wiped by the save it came
+   * after, and the repaint below put the stored value back in the box. Save a
+   * weight, clear the field straight away, and the old reading returned; press
+   * Save again and it was written back.
+   *
+   * That is the cleared-field bug this file's notes chased for weeks as a
+   * repaint race and an `input` event lost on a detached node. It was neither.
+   * It reproduces in a single tab with nothing concurrent, by typing during the
+   * save - which is what the test did, and what a person does when they notice
+   * a typo the moment they press the button.
+   *
+   * `noteDayDraft` replaces the draft object on every keystroke, so identity is
+   * the whole check: the same object means nothing was typed since.
+   */
+  if (state.dayDraft === draftAtStart) state.dayDraft = null;
 
   toast(state.online ? 'Saved' : 'Saved — uploads on next sync');
   if (state.online) sync({ quiet: true });
