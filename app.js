@@ -12,7 +12,7 @@ import {
 } from './lib/plates.js';
 import { buildPrescription, describeScheme } from './lib/scheme.js';
 import { buildDayPlan, planAdHocExercise } from './lib/plan.js';
-import { weekPlan } from './lib/week.js';
+import { weekPlan, weekStrip } from './lib/week.js';
 import { clientSummary } from './lib/clientview.js';
 import {
   makeNote,
@@ -33,7 +33,7 @@ import { suggestedStartingWeight, suggestionsFor } from './lib/norms.js';
 import { EN } from './lib/messages/en.js';
 import { ES } from './lib/messages/es.js';
 import {
-  durationStats, consistency, gymFrequency, periodCompare, typicalRange,
+  durationStats, consistency, gymFrequency, periodCompare, typicalRange, headlineStats,
   MAX_PLAUSIBLE_MINUTES as MAX_SESSION_MINUTES,
 } from './lib/analytics.js';
 import { summaryFindings as buildSummaryFindings, liftsAreHolding as coachLiftsAreHolding, avg }
@@ -52,7 +52,7 @@ import {
 import { describeSchedule } from './lib/schedule.js';
 import { smallestStep } from './lib/progression.js';
 import { analyzeAll , ADVICE } from './lib/analysis.js';
-import { bestE1RM, totalVolume, percentSlope, numeric as numericValue } from './lib/strength.js';
+import { bestE1RM, totalVolume, percentSlope, numeric as numericValue, setRecords } from './lib/strength.js';
 import { summaryCacheKey } from './lib/summary.js';
 import { parseReport } from './lib/report.js';
 import { nutritionContext, bodyweightTrend } from './lib/nutrition.js';
@@ -345,7 +345,7 @@ const todayISO = () => {
  * static host.
  */
 /** Shown on the Setup screen so a stale phone can be identified from a distance. */
-const BUILD = 'v82';
+const BUILD = 'v83';
 
 const BASE = new URL('.', document.baseURI).href;
 
@@ -1677,8 +1677,25 @@ function maybeAskMachine() {
   openMachineSheet(ex);
 }
 
+/**
+ * The day that is not a day.
+ *
+ * Every workout started from a template, so the session with no template - a
+ * hotel gym, somebody else's routine, twenty minutes of whatever is free - had
+ * to be logged by starting a real day and swapping every lift out of it. That
+ * then counted the borrowed day as trained this week, when it was not.
+ *
+ * Freestyle is a session whose list starts empty. Its id belongs to no program,
+ * which is the whole mechanism: the week, the suggestion and the coach's
+ * program logic all look a session's day up and already do nothing when it is
+ * not found.
+ */
+const FREESTYLE = 'freestyle';
+
 async function startSession(dayId, gymId = null) {
-  const plan = planFor(dayId, gymId);
+  const plan = dayId === FREESTYLE
+    ? { dayId: FREESTYLE, dayName: 'Freestyle', programName: null, exercises: [] }
+    : planFor(dayId, gymId);
   if (!plan) return toast('That day template is missing');
 
   const ex = {};
@@ -1896,7 +1913,7 @@ async function finishSession() {
   })();
 
   go('home');
-  toast(`Logged ${a.sets.length} sets`);
+  toast(`Logged ${a.sets.length} ${a.sets.length === 1 ? 'set' : 'sets'}`);
   sync({ quiet: true });
 
   // A suggestion is worth interrupting for at most once a fortnight, and the
@@ -2667,6 +2684,39 @@ function renderStatus() {
 
 /* -------------------------------- home ---------------------------------- */
 
+/**
+ * This week, a day at a time.
+ *
+ * The header says "2 of 5 done this week" in words. Seven days in a row say the
+ * same thing and also *which* days - whether yesterday was the rest day or the
+ * one that got missed - which a sentence has no room for.
+ *
+ * Any workout marks its day, a freestyle one included: this is a picture of
+ * when you trained, while the count beside it is about the program's days.
+ * Each day carries the fact in its `aria-label` as well, because a dot under a
+ * number is nothing to somebody who cannot see the dot.
+ */
+function weekStripMarkup() {
+  const names = WEEKDAY_INITIALS;
+  const days = weekStrip(state.sessions);
+
+  return `<div class="week-strip" role="list" aria-label="This week">
+    ${days.map((d) => {
+      // WEEKDAY_INITIALS starts on Sunday; the strip starts on Monday.
+      const initial = names[(d.weekday + 1) % 7];
+      const said = [d.today ? 'today' : null, d.trained ? 'trained' : d.future ? null : 'no workout']
+        .filter(Boolean).join(', ');
+      return `<div role="listitem" data-week-day="${esc(d.date)}"
+          class="week-day${d.today ? ' is-today' : ''}${d.trained ? ' is-trained' : ''}${d.future ? ' is-future' : ''}"
+          aria-label="${esc(d.date)}${said ? `, ${esc(said)}` : ''}">
+        <span class="week-initial">${esc(initial)}</span>
+        <span class="week-num">${d.dayOfMonth}</span>
+        <span class="week-dot" aria-hidden="true"></span>
+      </div>`;
+    }).join('')}
+  </div>`;
+}
+
 function viewHome() {
   const a = state.active;
   const programs = state.boot.programs ?? [];
@@ -2796,8 +2846,10 @@ function viewHome() {
        * `n`, not a bare number: this rendered "4 day" for as long as it had
        * existed, which is the whole argument for plural rules over a ternary —
        * the ternary at least gets English right, and this had neither.
+       *
+       * The "training" pill that used to sit on this header is gone: Train
+       * shows one program now, so it was true of every header it appeared on.
        */
-      const active = p.id === activeProgram?.id;
 
       /**
        * Open unless *this user* shut it — not "open only if it is the one being
@@ -2840,7 +2892,6 @@ function viewHome() {
               <b class="t truncate">${esc(p.name)}</b>
               <span class="pill">${esc(n('count.days', p.daysPerWeek))}</span>
             </span>
-            ${active ? '<span class="pill pill-accent">training</span>' : ''}
             <span class="chev" aria-hidden="true"></span>
           </button>
         </h2>
@@ -2878,10 +2929,14 @@ function viewHome() {
     <p class="sub">${week.nextDayId || week.complete
       ? `${week.done} of ${week.planned} done this week. Any day is still one tap.`
       : 'Pick any day — order is up to you.'}</p>
+    ${weekStripMarkup()}
     ${resume}
     ${upNext}
     ${whichProgram}
-    ${groups}`;
+    ${groups}
+    <button class="btn btn-block mt-3" data-act="freestyle">
+      Freestyle - no plan, add lifts as you go
+    </button>`;
 }
 
 /**
@@ -3049,6 +3104,33 @@ function machineChip(ex) {
     </button>`;
 }
 
+/**
+ * Where you are in the session, as something you can tap.
+ *
+ * The line under the title says "exercise 3 of 9", which tells you where you
+ * are and gives you nothing to do about it: reaching lift 6 meant Next three
+ * times or a trip back to the list. One dot per lift says the same thing, shows
+ * which are finished, and each is the way to its own lift.
+ *
+ * They scroll sideways rather than wrap, so a twelve-lift day does not push the
+ * title down by a second row, and each is 44px because it is a button.
+ */
+function exerciseDots(a) {
+  const lifts = a.plan.exercises;
+  if (lifts.length < 2) return '';
+
+  return `<div class="ex-dots" role="list" aria-label="Lifts in this workout">
+    ${lifts.map((e, i) => {
+      const st = a.ex[e.dayExerciseId];
+      const done = Boolean(st?.logged.length) && st.logged.every((v) => v != null);
+      return `<button role="listitem" data-act="ov-open" data-i="${i}"
+          class="ex-dot${i === a.exIndex ? ' is-current' : ''}${done ? ' is-done' : ''}"
+          aria-label="${esc(e.name)}${done ? ', done' : ''}${i === a.exIndex ? ', current' : ''}"
+          ${i === a.exIndex ? 'aria-current="step"' : ''}>${i + 1}</button>`;
+    }).join('')}
+  </div>`;
+}
+
 function viewSessionOverview() {
   const a = state.active;
   const exercises = a.plan.exercises;
@@ -3117,7 +3199,12 @@ function viewSessionOverview() {
       ? `<div class="ov-gym tiny muted">at <b>${esc(a.gymName)}</b></div>`
       : ''}
 
-    ${rows}
+    ${rows || `<div class="card" data-ov-empty>
+        <b class="tiny">Nothing planned</b>
+        <div class="tiny muted mt-1.5">
+          Add the first lift below and log it. Add the next one when you get to it.
+        </div>
+      </div>`}
 
     <div class="row wrap gap-2 mt-3">
       ${recordsField(detailLevel(), 'superset')
@@ -3186,6 +3273,9 @@ function viewSession() {
     )
     .join('');
 
+  // Every set on this lift from finished workouts, for the record check below.
+  const pastSets = historyFor(ex.exerciseId).flatMap((h) => h.sets ?? []);
+
   const sets = st.slots
     .map((slot, i) => {
       const done = st.logged[i];
@@ -3198,6 +3288,25 @@ function viewSession() {
         : `<span class="muted mono">${esc(describeLoadWithUnit({ weight }, lift, unit()))} · ${slot.repMin}–${slot.repMax}</span>`;
       const logged = done ? a.sets.find((s) => s.exerciseId === ex.exerciseId && s.setIndex === i + 1) : null;
       const felt = logged ? feelOf(logged) : null;
+
+      /**
+       * A record, said under the set that earned it.
+       *
+       * The Coach tab knows a lift's best and says so days later on another
+       * screen. Measured against every earlier session **and** the sets before
+       * this one today, so the second set at a new weight is not a second
+       * announcement, and the first set a lift ever gets is not announced at
+       * all - it has beaten nothing.
+       */
+      const record = done
+        ? setRecords(done, [...pastSets, ...st.logged.slice(0, i).filter(Boolean)])
+        : null;
+      const recordLine = record?.any
+        ? `<div class="set-record tiny">
+             <b>Record</b> · ${[record.heaviest ? 'heaviest yet' : null, record.e1rm ? 'best estimated max' : null]
+               .filter(Boolean).join(' · ')}
+           </div>`
+        : '';
       const face = felt ? FEEL_SCALE.find((f) => f.value === felt)?.face : null;
 
       return `<div class="setrow ${cls}">
@@ -3212,7 +3321,7 @@ function viewSession() {
         ${st.slots.length > 1
           ? `<button class="setrow-x" data-act="del-set" data-i="${i}" aria-label="Remove set ${i + 1}">×</button>`
           : ''}
-      </div>`;
+      </div>${recordLine}`;
     })
     .join('');
 
@@ -3290,9 +3399,11 @@ function viewSession() {
   return `
     <div class="row-between">
       <button class="btn btn-sm btn-ghost" data-act="ov-show">‹ All lifts</button>
-      <span class="pill">${a.sets.length} sets logged</span>
+      <span class="pill">${a.sets.length} ${a.sets.length === 1 ? 'set' : 'sets'} logged</span>
       <button class="btn btn-sm btn-ghost" data-act="finish">Finish</button>
     </div>
+
+    ${exerciseDots(a)}
 
     <div class="row mt-2.5 gap-2.5">
       ${exerciseFigure(liftFor(ex) ?? ex)}
@@ -3524,8 +3635,36 @@ function viewHistory() {
     ? `${count} workout${count === 1 ? '' : 's'} logged. Tap a marked day.`
     : 'Tap a marked day to see what you did.';
 
+  /**
+   * Three figures before the calendar, once there is anything to count.
+   *
+   * The weight tile is a dash, not a zero, until there are two readings a month
+   * apart: "0.0 lb" for somebody who never weighed themselves is a measurement
+   * the app did not take. Down is not coloured as good and up as bad, because
+   * which one is good depends on what the person is trying to do.
+   */
+  const stats = headlineStats({ sessions: state.sessions, metrics: state.metrics });
+  const change = stats.weightChange30d;
+  const tiles = count
+    ? `<div class="stat-tiles">
+        <div class="stat-tile" data-stat="workouts">
+          <span class="tiny muted">Workouts</span><b class="num">${stats.workouts}</b>
+        </div>
+        <div class="stat-tile" data-stat="thisMonth">
+          <span class="tiny muted">This month</span><b class="num">${stats.thisMonth}</b>
+        </div>
+        <div class="stat-tile" data-stat="weight">
+          <span class="tiny muted">Weight, 30 days</span>
+          <b class="num">${change === null
+            ? '—'
+            : `${change > 0 ? '+' : ''}${esc(formatBodyweight(change, unit()))}`}</b>
+        </div>
+      </div>`
+    : '';
+
   return `<h1>History</h1>
     <p class="sub">${esc(subtitle)}</p>
+    ${tiles}
     ${head}${grid}${detail}${footer}`;
 }
 
@@ -8887,6 +9026,7 @@ view.addEventListener('click', async (e) => {
     case 'history': return go('history');
     case 'resume': return go('session');
     case 'start': return openGymSheet(t.dataset.id);
+    case 'freestyle': return openGymSheet(FREESTYLE);
     case 'exercise': return go('exercise', t.dataset.id);
 
     case 'cal-prev':
@@ -9059,6 +9199,11 @@ view.addEventListener('click', async (e) => {
         a.plan.exercises.push(planned);
         a.ex[planned.dayExerciseId] = freshExerciseState(planned);
         a.exIndex = a.plan.exercises.length - 1;
+        // Straight to the lift that was just picked. Adding one from the list
+        // left you on the list, looking for the row you had only that moment
+        // chosen - one tap that nobody ever wanted to make, and in a freestyle
+        // session it was the tap between every lift.
+        a.view = 'exercise';
         a.restEndsAt = null;
         a._dirty = true;
         await persistActive();
