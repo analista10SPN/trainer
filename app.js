@@ -127,7 +127,7 @@ import {
   FEEL_SCALE,
   feelOf,
 } from './lib/checkin.js';
-import { lineChart, barChart, trendBadge } from './lib/chart.js';
+import { lineChart, barChart, trendBadge, trendLine, rateBar, shareBar } from './lib/chart.js';
 import {
   groupsOf, groupAt, positionIn, nextAfterSet, makeSuperset, breakSuperset, MAX_BUNDLE,
 } from './lib/superset.js';
@@ -346,7 +346,7 @@ const todayISO = () => {
  * static host.
  */
 /** Shown on the Setup screen so a stale phone can be identified from a distance. */
-const BUILD = 'v87';
+const BUILD = 'v88';
 
 const BASE = new URL('.', document.baseURI).href;
 
@@ -4439,9 +4439,13 @@ function renderUnchecked() {
   const missed = uncheckedBy(detailLevel());
   if (!missed.length) return '';
 
-  return `<div class="card unchecked">
-      <b class="tiny">What these verdicts could not check</b>
-      <div class="tiny muted mt-1.5">
+  return `<details class="card unchecked">
+      <summary>
+        <span class="grow"><b class="tiny">What these verdicts could not check</b></span>
+        <span class="pill pill-warn">${missed.length}</span>
+        <span class="chev" aria-hidden="true"></span>
+      </summary>
+      <div class="tiny muted mt-2">
         You are logging just the lift, so these are not being written down. Nothing
         above is wrong — it is narrower than it looks.
       </div>
@@ -4451,7 +4455,7 @@ function renderUnchecked() {
       <button class="btn btn-sm btn-block btn-ghost mt-2.5" data-act="level-full">
         Record everything instead
       </button>
-    </div>`;
+    </details>`;
 }
 
 /**
@@ -4556,6 +4560,7 @@ function viewCoach() {
   }
 
   const pillFor = { progressing: 'pill-good', stagnant: 'pill-warn', regressing: 'pill-bad', 'too-fast': 'pill-warn' };
+  const toneFor = { progressing: 'good', stagnant: 'warn', regressing: 'bad', 'too-fast': 'warn' };
   const labelFor = {
     progressing: t('verdict.progressing'),
     stagnant: t('verdict.stagnant'),
@@ -4580,7 +4585,7 @@ function viewCoach() {
     const statuses = [...new Set(list.map((f) => f.status))].filter((s) => ADVICE[s]);
     if (!statuses.length) return '';
 
-    return `<p class="sub">${statuses.map((s) => esc(ADVICE[s])).join(' ')}</p>`;
+    return `<div class="advice">${statuses.map((s) => `<p>${esc(ADVICE[s])}</p>`).join('')}</div>`;
   };
 
   /**
@@ -4603,17 +4608,18 @@ function viewCoach() {
   const liftCard = (f) => {
     const open = state.coachOpen.includes(f.exerciseId);
 
-    return `<div class="card p-0 mb-2">
+    return `<div class="card p-0 mb-2 lift-row">
       <button class="btn btn-block disclosure" data-act="lift-toggle" data-id="${esc(f.exerciseId)}"
           aria-expanded="${open}">
-        <span class="row gap-2 grow min-w-0">
-          <b class="t truncate">${esc(f.name)}</b>
-          <span class="pill mono">${f.percentPerSession > 0 ? '+' : ''}${f.percentPerSession}%</span>
+        <span class="grow min-w-0 text-left">
+          <b class="t truncate block">${esc(f.name)}</b>
+          <span class="pill ${pillFor[f.status] ?? ''}">${labelFor[f.status] ?? f.status}</span>
         </span>
-        <span class="pill ${pillFor[f.status] ?? ''}">${labelFor[f.status] ?? f.status}</span>
+        ${trendLine(f.e1rmSeries.slice(-8), { tone: toneFor[f.status] ?? '' })}
+        <span class="lift-rate mono ${toneFor[f.status] ? `tone-${toneFor[f.status]}` : ''}">${f.percentPerSession > 0 ? '+' : ''}${f.percentPerSession}%</span>
         <span class="chev" aria-hidden="true"></span>
       </button>
-      ${open ? `<div class="px-3.5 pb-3.5">
+      ${open ? `<div class="px-3.5 pb-3.5 reveal">
         <div class="row wrap tiny muted gap-1.5 mb-2">
           <span class="pill mono">e1RM ${Math.round(f.lastE1RM)}</span>
           <span class="pill mono">best ${Math.round(f.bestE1RM)}</span>
@@ -4682,19 +4688,25 @@ function viewCoach() {
    * already uses for the whole-program trend; two different things with one word
    * is how the old single column became unreadable.
    */
-  const glance = `<div class="glance">
-      ${[
-        ['regressing', counts.regressing, 'going backwards', 'pill-bad'],
-        ['stagnant', counts.stagnant, 'stalled', 'pill-warn'],
-        ['progressing', counts.progressing, 'improving', 'pill-good'],
-      ].map(([status, n, label, pill]) => `<button class="card"
-            data-act="coach-filter" data-status="${status}"
-            aria-pressed="${state.coachFilter === status}"
-            aria-label="${n} ${label}${state.coachFilter === status ? ', showing only these' : ''}">
-            <div class="mono n">${n}</div>
-            <div class="tiny muted">${label}</div>
-            <div class="pill ${pill} mt-1 inline-block">&nbsp;</div>
-          </button>`).join('')}
+  const glance = `<div class="card coach-hero">
+      ${shareBar([
+        { tone: 'bad', n: counts.regressing },
+        { tone: 'warn', n: counts.stagnant },
+        { tone: 'good', n: counts.progressing },
+      ])}
+      <div class="glance">
+        ${[
+          ['regressing', counts.regressing, 'going backwards', 'bad'],
+          ['stagnant', counts.stagnant, 'stalled', 'warn'],
+          ['progressing', counts.progressing, 'improving', 'good'],
+        ].map(([status, n, label, tone]) => `<button
+              data-act="coach-filter" data-status="${status}"
+              aria-pressed="${state.coachFilter === status}"
+              aria-label="${n} ${label}${state.coachFilter === status ? ', showing only these' : ''}">
+              <div class="n"><span class="dot dot-${tone}" aria-hidden="true"></span>${n}</div>
+              <div class="tiny muted">${label}</div>
+            </button>`).join('')}
+      </div>
     </div>`;
 
   const liftCards = (list) => list.map(liftCard).join('');
@@ -4743,11 +4755,9 @@ function viewCoach() {
   return `<h1>Coach</h1>
     ${glance}
     ${tabs}
-    ${body}
-    <div class="card mt-3.5">
-      <div class="tiny muted">These are numbers, not a camera. No lifting log can see your form — a jump flag or a
-      rep collapse is a hint to check technique, not a diagnosis.</div>
-    </div>`;
+    <div class="coach-body" data-tab-body="${esc(state.coachTab)}">${body}</div>
+    <p class="footnote">These are numbers, not a camera. No lifting log can see your form — a jump flag or a
+      rep collapse is a hint to check technique, not a diagnosis.</p>`;
 }
 
 /**
@@ -5013,23 +5023,16 @@ function renderOverall(items) {
         ${trendBadge(o.percentPerSession)}
       </div>
 
-      <div class="row mb-3">
-        <div class="text-center flex-1">
-          <div class="mono font-bold text-good" style="font-size:20px">${o.improving}</div>
-          <div class="tiny muted">climbing</div>
-        </div>
-        <div class="text-center flex-1">
-          <div class="mono font-bold" style="font-size:20px">${o.flat}</div>
-          <div class="tiny muted">flat</div>
-        </div>
-        <div class="text-center flex-1">
-          <div class="mono font-bold text-bad" style="font-size:20px">${o.declining}</div>
-          <div class="tiny muted">falling</div>
-        </div>
-        <div class="text-center flex-1">
-          <div class="mono font-bold" style="font-size:20px">${o.movements}</div>
-          <div class="tiny muted">movements</div>
-        </div>
+      ${shareBar([
+        { tone: 'bad', n: o.declining },
+        { tone: 'flat', n: o.flat },
+        { tone: 'good', n: o.improving },
+      ])}
+      <div class="legend mb-3">
+        <span><span class="dot dot-good" aria-hidden="true"></span><b class="mono">${o.improving}</b> <span>climbing</span></span>
+        <span><span class="dot dot-flat" aria-hidden="true"></span><b class="mono">${o.flat}</b> <span>flat</span></span>
+        <span><span class="dot dot-bad" aria-hidden="true"></span><b class="mono">${o.declining}</b> <span>falling</span></span>
+        <span class="muted"><b class="mono">${o.movements}</b> <span>movements</span></span>
       </div>
 
       <div class="${tone ? '' : 'muted'} text-sm mb-3">${esc(o.message)}</div>
@@ -5066,36 +5069,32 @@ function renderProfiles() {
   const groups = groupTrends(profiles, state.boot.exercises);
   const machineCount = new Set(profiles.map((p) => p.machine).filter(Boolean)).size;
 
+  const scale = Math.max(2, ...groups.map((g) => Math.abs(g.percentPerSession ?? 0)));
+
   const rows = groups
     .map((g) => {
       const worst = g.members[0];
       const best = g.members[g.members.length - 1];
       const spread = g.members.length > 1 && Math.abs(best.percentPerSession - worst.percentPerSession) >= 2;
 
-      return `<div class="card">
-        <div class="row-between mb-1.5">
-          <b>${esc(g.muscleGroup)}</b>
-          ${trendBadge(g.percentPerSession, { unit: '%/session' })}
+      return `<div class="muscle-row">
+        <div class="muscle-head">
+          <b class="muscle-name">${esc(g.muscleGroup)}</b>
+          ${rateBar(g.percentPerSession, { max: scale })}
+          ${trendBadge(g.percentPerSession, { unit: '%' })}
         </div>
-        <div class="tiny muted">
-          ${g.profiles} machine profile${g.profiles === 1 ? '' : 's'}${g.machines ? ` across ${g.machines} machine${g.machines === 1 ? '' : 's'}` : ''}.
-          Each is indexed to its own start before they are combined, so the loads never need to match.
-        </div>
-        <div class="mt-2">
-          ${g.members
-            .map(
-              (m) => `<div class="row-between border-t border-line" style="padding:5px 0">
-                <span class="tiny truncate">${esc(m.label)}</span>
-                <span class="tiny mono ${m.percentPerSession >= 0 ? 'ok' : ''}"
-                  style="${m.percentPerSession < 0 ? 'color:var(--bad)' : ''}">
-                  ${m.percentPerSession > 0 ? '+' : ''}${m.percentPerSession}% · ${m.sessions}x
-                </span>
-              </div>`,
-            )
-            .join('')}
-        </div>
+        ${g.members
+          .map(
+            (m) => `<div class="row-between muscle-member">
+              <span class="tiny muted truncate">${esc(m.label)}</span>
+              <span class="tiny mono ${m.percentPerSession < 0 ? 'tone-bad' : 'tone-good'}">
+                ${m.percentPerSession > 0 ? '+' : ''}${m.percentPerSession}% · ${m.sessions}x
+              </span>
+            </div>`,
+          )
+          .join('')}
         ${spread
-          ? `<div class="tiny mt-2 text-warn">
+          ? `<div class="tiny mt-1.5 text-warn">
                ${esc(best.machine ?? 'one machine')} is climbing while ${esc(worst.machine ?? 'another')} is not.
                Same muscle, different machine — worth knowing which one the progress is actually on.
              </div>`
@@ -5109,8 +5108,10 @@ function renderProfiles() {
       ${machineCount
         ? `Loads only compare within one machine, so each ${esc('(lift, machine)')} pair is trended on its own.`
         : 'No machines recorded yet, so every lift is one profile. These split as soon as machines are logged.'}
+      Each is indexed to its own start before they are combined, so the loads never need to match.
+      Rates are per session.
     </p>
-    ${rows}`;
+    <div class="card muscle-list">${rows}</div>`;
 }
 
 function renderMovements() {
@@ -5128,14 +5129,17 @@ function renderMovements() {
 
   if (!analysed.length) return '';
 
+  const moveScale = Math.max(2, ...analysed.map((f) => Math.abs(f.percentPerSession ?? 0)));
+
   const rows = analysed
     .map(
-      (f) => `<div class="row-between border-t border-line" style="padding:9px 0">
+      (f) => `<div class="movement-row">
         <div class="grow min-w-0">
-          <div class="text-sm">${esc(f.name)}</div>
+          <div class="text-sm truncate">${esc(f.name)}</div>
           <div class="tiny muted">${f.sessionCount} session${f.sessionCount === 1 ? '' : 's'}${f.variants > 1 ? ` · ${f.variants} machines` : ''}</div>
         </div>
-        ${trendBadge(f.percentPerSession)}
+        ${rateBar(f.percentPerSession, { max: moveScale })}
+        ${trendBadge(f.percentPerSession, { unit: '%' })}
       </div>`,
     )
     .join('');
@@ -5145,7 +5149,7 @@ function renderMovements() {
         <b>Movements</b><span class="pill">${analysed.length} with a trend</span>
       </div>
       <div class="tiny muted mb-1">
-        Each movement read across every machine you did it on. Two sessions is enough.
+        Each movement read across every machine you did it on. Two sessions is enough. Rates are per session.
       </div>
       ${rows}
     </div>`;
