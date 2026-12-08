@@ -346,7 +346,7 @@ const todayISO = () => {
  * static host.
  */
 /** Shown on the Setup screen so a stale phone can be identified from a distance. */
-const BUILD = 'v86';
+const BUILD = 'v87';
 
 const BASE = new URL('.', document.baseURI).href;
 
@@ -3826,8 +3826,8 @@ function renderDayDetail(sessions) {
           (lift) => `<button class="detail-lift" data-act="exercise" data-id="${esc(lift.exerciseId)}">
             <div class="grow min-w-0">
               <b class="text-sm">${esc(lift.name)}</b>
-              <div class="tiny muted mono mt-1">
-                ${lift.sets.map((s) => `${esc(describeLoad(s, liftFor(lift.exerciseId), unit()))}×${s.reps}`).join('   ')}
+              <div class="hist-sets mt-1.5">
+                ${lift.sets.map((s) => `<span class="hist-set">${esc(describeLoad(s, liftFor(lift.exerciseId), unit()))}×${s.reps}</span>`).join(' ')}
               </div>
             </div>
             <span class="tiny muted">›</span>
@@ -4366,7 +4366,7 @@ function renderHabits() {
       aria-label="Sessions per week over the last twelve weeks: ${weeks.map((w) => w.sessions).join(', ')}">
       ${weeks.map((w) => {
         const tall = Math.min(100, w.sessions * 25);
-        return `<span class="habit-bar ${w.sessions ? '' : 'empty'}" style="--h:${tall}%"
+        return `<span class="habit-bar ${w.sessions ? '' : 'skipped'}" style="--h:${tall}%"
             title="${esc(w.weekStart)}: ${w.sessions}"></span>`;
       }).join('')}
     </div>`;
