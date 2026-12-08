@@ -346,7 +346,7 @@ const todayISO = () => {
  * static host.
  */
 /** Shown on the Setup screen so a stale phone can be identified from a distance. */
-const BUILD = 'v85';
+const BUILD = 'v86';
 
 const BASE = new URL('.', document.baseURI).href;
 
@@ -3316,6 +3316,15 @@ function viewSession() {
   // Every set on this lift from finished workouts, for the record check below.
   const pastSets = historyFor(ex.exerciseId).flatMap((h) => h.sets ?? []);
 
+  /**
+   * What each set was last time, set by set.
+   *
+   * The same recall the "Last time" line uses - scoped to the machine in front
+   * of you where that is known - so a row and the sentence above the table can
+   * never name different sessions.
+   */
+  const previousSets = recallFor(ex)?.session.sets ?? ex.lastSets ?? [];
+
   const sets = st.slots
     .map((slot, i) => {
       const done = st.logged[i];
@@ -3349,10 +3358,27 @@ function viewSession() {
         : '';
       const face = felt ? FEEL_SCALE.find((f) => f.value === felt)?.face : null;
 
+      /**
+       * Last time, on the row it belongs to. Shown, not tappable.
+       *
+       * The first version made the value on the current row a button that
+       * copied it into the steppers, which is the convention elsewhere. This
+       * screen already has that button - the chip above the steppers, labelled
+       * with the same values - so the row's copy was a second control doing one
+       * job, further from the thumb and below the fold. A test found it as two
+       * elements answering one selector. The chip stays; the column is for
+       * reading down.
+       */
+      const before = previousSets[i];
+      const beforeText = before ? `${describeLoad(before, lift, unit())}×${before.reps}` : '—';
+      const prevCell = `<span class="set-prev">${esc(beforeText)}</span>`;
+
       return `<div class="setrow ${cls}">
         <div class="idx">${done ? '✓' : i + 1}</div>
-        <div class="grow">
-          <div class="row-between"><span class="tiny muted">${esc(slot.note || 'Working set')}</span>${right}</div>
+        ${prevCell}
+        <div class="grow min-w-0 set-today">
+          ${right}
+          <span class="tiny muted block truncate">${esc(slot.note || 'Working set')}</span>
         </div>
         ${done && recordsField(detailLevel(), 'feel')
           ? `<button class="setrow-feel ${felt ? 'set' : ''}" data-act="feel" data-i="${i}"
@@ -3458,6 +3484,17 @@ function viewSession() {
     ${body}
     ${timer}
 
+    <div class="set-table">
+      <div class="set-head tiny muted" aria-hidden="true">
+        <span class="set-head-idx">Set</span>
+        <span class="set-head-prev">Last time</span>
+        <span class="grow">Today</span>
+      </div>
+      ${warmups}
+      ${sets}
+    </div>
+    <button class="btn btn-sm btn-block mb-2.5" data-act="add-set">+ Add a set</button>
+
     <div class="card">
       <div class="row-between mb-2">
         <span class="tiny muted">Last time${recalledWhere ? ` <span class="pill pill-warn">${esc(recalledWhere)}</span>` : ''}</span>
@@ -3476,12 +3513,6 @@ function viewSession() {
     </div>
 
     ${advancedGroup(ex)}
-
-    ${warmups ? `<h2>Warmup <span class="tiny muted">· not logged</span></h2>${warmups}` : ''}
-
-    <h2>Working sets</h2>
-    ${sets}
-    <button class="btn btn-sm btn-block mb-2.5" data-act="add-set">+ Add a set</button>
 
     <div class="row mt-3 gap-2">
       <button class="btn btn-sm grow" data-act="prev-ex" ${a.exIndex === 0 ? 'disabled' : ''}>‹ Previous</button>
@@ -7335,7 +7366,8 @@ function viewEdit() {
        */
       const rows = mine
         .map((d, i) => `<div class="card p-0 day-row" data-day-row="${esc(d.id)}">
-            <button class="btn btn-block disclosure" data-act="edit-program-day" data-id="${esc(d.id)}">
+            <button class="btn disclosure day-head" data-act="edit-program-day" data-id="${esc(d.id)}">
+              <span class="day-num" aria-hidden="true">${i + 1}</span>
               <span class="grow min-w-0 text-left">
                 <b>${esc(d.name)}</b>
                 <span class="tiny muted block truncate">
@@ -7345,8 +7377,7 @@ function viewEdit() {
               <span class="pill">${d.exercises.length}</span>
               <span class="chev" aria-hidden="true"></span>
             </button>
-            <div class="row gap-1.5 px-3.5 pb-3 reorder">
-              <span class="tiny muted grow">Day ${i + 1}</span>
+            <div class="reorder">
               <button class="btn btn-sm" data-act="day-up" data-id="${esc(d.id)}"
                 ${i === 0 ? 'disabled' : ''} aria-label="Move ${esc(d.name)} earlier">↑</button>
               <button class="btn btn-sm" data-act="day-down" data-id="${esc(d.id)}"
