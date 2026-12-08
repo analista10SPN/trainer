@@ -49,6 +49,7 @@ import {
   buildLocalBootstrap, mergeSeed, upsertDayIn, removeDayFrom, upsertExerciseIn, upsertProgramIn, removeProgramFrom,
   settingsToProfile, profileToSettings, SHARED_SETTINGS,
   activeProgramIn, moveDayIn, isUntouchedSeed } from './lib/bootstrap.js';
+import { buildPlan, pendingPlans, markPlanSeen, adoptPlan } from './lib/assignment.js';
 import { describeSchedule } from './lib/schedule.js';
 import { musclesWorked, bodyMapSvg } from './lib/bodymap.js';
 import { smallestStep } from './lib/progression.js';
@@ -346,7 +347,7 @@ const todayISO = () => {
  * static host.
  */
 /** Shown on the Setup screen so a stale phone can be identified from a distance. */
-const BUILD = 'v88';
+const BUILD = 'v89';
 
 const BASE = new URL('.', document.baseURI).href;
 
@@ -2468,6 +2469,8 @@ const ROUTES = {
   gyms: viewGyms,
   setup: viewSetup,
   accounts: viewAccounts,
+  'admin-coaching': viewAdminCoaching,
+  assign: viewAssign,
   member: viewMember,
   tour: viewTour,
   plan: viewPlan,
@@ -2967,6 +2970,7 @@ function viewHome() {
       ? `${week.done} of ${week.planned} done this week. Any day is still one tap.`
       : 'Pick any day — order is up to you.'}</p>
     ${weekStripMarkup()}
+    ${renderPendingPlans()}
     ${resume}
     ${upNext}
     ${whichProgram}
@@ -6639,6 +6643,7 @@ function viewAccounts() {
     .join('');
 
   return `${adminSwitch('admin')}
+    ${adminTabs('accounts')}
     <h1 class="mt-2">Accounts</h1>
     <p class="sub">
       Access is by invitation only — an account has to exist before anyone can sign in,
@@ -6653,6 +6658,93 @@ function viewAccounts() {
     <button class="btn btn-primary btn-block mt-3.5" data-act="acct-invite">
       Invite somebody
     </button>`;
+}
+
+/**
+ * The admin area's sections, in one row.
+ *
+ * Administration had grown as four unrelated doors: accounts behind a button in
+ * Setup, the gym queue and the exercise library inside Edit, and coaching links
+ * nowhere. This is the one row that reaches all four. People and Coaching are
+ * admin screens; Gyms and Library are the screens that already existed, so
+ * there is still exactly one of each.
+ */
+function adminTabs(current) {
+  if (!isAdmin()) return '';
+
+  const tabs = [
+    ['accounts', 'People'],
+    ['admin-coaching', 'Coaching'],
+    ['gyms', 'Gyms'],
+    ['library', 'Library'],
+  ];
+
+  return `<div class="tabs admin-tabs mt-2">
+      ${tabs.map(([act, label]) => `<button class="${current === act ? 'on' : ''}" data-act="${act}"
+          aria-pressed="${current === act}">${label}</button>`).join('')}
+    </div>`;
+}
+
+/**
+ * Every coaching link, and the two things an admin may do to one.
+ *
+ * Introduce a pair, or separate one. **Not** grant a consent: an introduced
+ * pair starts with all three switches off and only the person being coached
+ * can turn one on. An admin who could tick "see her weight" on her behalf would
+ * make the consent decorative, and the server refuses it for the same reason.
+ */
+function viewAdminCoaching() {
+  if (!isAdmin()) return viewSetup();
+
+  const links = state.adminLinks ?? null;
+  const people = (state.accounts ?? []);
+  const options = (pick) => people
+    .map((u) => `<option value="${esc(u.id)}" ${pick === u.id ? 'selected' : ''}>${esc(u.name)}</option>`)
+    .join('');
+
+  const rows = (links ?? []).map((l) => {
+    const allowed = [
+      l.readTraining ? 'training' : null,
+      l.readBody ? 'weight and food' : null,
+      l.assign ? 'may set a week' : null,
+    ].filter(Boolean);
+
+    return `<div class="card mb-2 p-3" data-link="${esc(l.coachId)}:${esc(l.clientId)}">
+        <div class="link-pair">
+          <span class="min-w-0"><span class="tiny muted block">Coach</span><b class="truncate block">${esc(l.coachName)}</b></span>
+          <span class="link-arrow" aria-hidden="true">→</span>
+          <span class="min-w-0"><span class="tiny muted block">Client</span><b class="truncate block">${esc(l.clientName)}</b></span>
+        </div>
+        <div class="tiny muted mt-2">
+          ${allowed.length ? esc(allowed.join(' · ')) : 'nothing shared yet'}${l.assignedAt ? ' · has set a week' : ''}
+        </div>
+        <button class="btn btn-sm btn-block btn-ghost danger mt-2.5" data-act="admin-unlink"
+          data-coach="${esc(l.coachId)}" data-client="${esc(l.clientId)}"
+          data-name="${esc(`${l.coachName} and ${l.clientName}`)}">Separate them</button>
+      </div>`;
+  }).join('');
+
+  return `${adminSwitch('admin')}
+    ${adminTabs('admin-coaching')}
+    <h1 class="mt-2">Coaching links</h1>
+    <p class="sub">
+      Who coaches whom. You can introduce two people or separate them. What a coach may see is
+      decided by the person being coached, and only by them.
+    </p>
+
+    ${links === null
+      ? '<div class="empty">Loading…</div>'
+      : rows || '<div class="empty">Nobody is coaching anybody yet.</div>'}
+
+    <h2>Introduce a coach and a client</h2>
+    <div class="card">
+      <label class="tiny muted block mb-1" for="link-coach">Coach</label>
+      <select id="link-coach" class="input" data-link-coach>${options(null)}</select>
+      <label class="tiny muted block mt-2.5 mb-1" for="link-client">Client</label>
+      <select id="link-client" class="input" data-link-client>${options(people[1]?.id ?? null)}</select>
+      <button class="btn btn-primary btn-block mt-3" data-act="admin-link">Introduce them</button>
+      <div class="tiny muted mt-2">The client is asked. Nothing is shared until they turn a switch on.</div>
+    </div>`;
 }
 
 /**
@@ -6700,6 +6792,10 @@ function renderCoaching() {
             'My weight and food', 'Weigh-ins, calories and the energy figures built on them.')}
           ${toggle(edge.coachId, 'assign', edge.assign,
             'Suggest my week', 'They can propose a week. You still decide whether to take it.')}
+          <button class="btn btn-sm btn-block btn-ghost danger mt-3" data-act="coach-end"
+            data-id="${esc(edge.coachId)}" data-name="${esc(edge.name)}">
+            Stop being coached by ${esc(edge.name)}
+          </button>
         </div>`).join('')
       : `<div class="card">
            <div class="tiny muted">
@@ -6718,20 +6814,111 @@ function renderCoaching() {
                edge.assign ? 'can suggest a week' : null,
              ].filter(Boolean);
 
-             return `<div class="row-between px-0 py-2 border-t border-line" data-client="${esc(edge.clientId)}">
-                 <span class="min-w-0">
-                   <span class="tiny"><b>${esc(edge.name)}</b></span>
-                   <span class="tiny muted block">
-                     ${allowed.length ? esc(allowed.join(' · ')) : 'nothing shared yet'}
+             const set = edge.assignment?.plan?.programs?.map((p) => p.name) ?? [];
+
+             return `<div class="px-0 py-2.5 border-t border-line" data-client="${esc(edge.clientId)}">
+                 <div class="row-between">
+                   <span class="min-w-0">
+                     <span class="tiny"><b>${esc(edge.name)}</b></span>
+                     <span class="tiny muted block">
+                       ${allowed.length ? esc(allowed.join(' · ')) : 'nothing shared yet'}
+                     </span>
                    </span>
-                 </span>
-                 ${edge.readTraining
-                   ? `<button class="btn btn-sm" data-act="acct-view" data-id="${esc(edge.clientId)}">Open</button>`
-                   : '<span class="tiny muted">waiting</span>'}
+                   ${edge.readTraining
+                     ? `<button class="btn btn-sm" data-act="acct-view" data-id="${esc(edge.clientId)}">Open</button>`
+                     : '<span class="tiny muted">waiting</span>'}
+                 </div>
+                 ${set.length
+                   ? `<div class="tiny muted mt-1.5">Their week from you: <b>${esc(set.join(' → '))}</b></div>`
+                   : ''}
+                 <div class="row gap-1.5 mt-2">
+                   ${edge.assign
+                     ? `<button class="btn btn-sm grow" data-act="assign-open" data-id="${esc(edge.clientId)}">
+                          ${set.length ? 'Change their week' : 'Set their week'}
+                        </button>`
+                     : ''}
+                   <button class="btn btn-sm btn-ghost danger ${edge.assign ? '' : 'grow'}" data-act="coach-end"
+                     data-id="${esc(edge.clientId)}" data-name="${esc(edge.name)}">Let go</button>
+                 </div>
                </div>`;
            }).join('')}
          </div>`
       : ''}`;
+}
+
+/**
+ * A week a coach sent, asked as a question.
+ *
+ * On Train, above everything, because it is about what Train is going to show.
+ * It is a card and not a change: his words were that a prescribed program
+ * "should be overwritable", and the strongest form of that is that nothing is
+ * written until she says so. Both buttons answer it, so it is asked once per
+ * save from him and never again.
+ */
+function renderPendingPlans() {
+  const waiting = pendingPlans(state.coaching?.coaches ?? [], state.settings);
+  if (!waiting.length) return '';
+
+  return waiting.map((p) => `<div class="card coach-plan" data-coach="${esc(p.coachId)}">
+      <div class="tiny muted">${esc(p.coachName)} set your week</div>
+      <b class="coach-plan-name">${esc(p.programNames.join(' → '))}</b>
+      ${p.programNames.length > 1
+        ? `<div class="tiny muted">One per week, in that order, starting this week.</div>`
+        : ''}
+      ${p.note ? `<div class="text-sm mt-2">${esc(p.note)}</div>` : ''}
+      <div class="row gap-2 mt-3">
+        <button class="btn btn-primary grow" data-act="plan-take" data-coach="${esc(p.coachId)}">Use it</button>
+        <button class="btn btn-ghost" data-act="plan-skip" data-coach="${esc(p.coachId)}">Not now</button>
+      </div>
+      <div class="tiny muted mt-2">Your own program stays in Edit. You can switch back any time.</div>
+    </div>`).join('');
+}
+
+/**
+ * The coach's end: pick from his own programs, in order, and send.
+ *
+ * His own programs rather than a second editor. A program is built in Edit,
+ * where every tool for building one already is; this screen only chooses.
+ * Tapped once is "train this", tapped several is a rotation in tap order -
+ * the same list his own "By the week" uses, so there is one idea of a schedule
+ * in the app and not two.
+ */
+function viewAssign() {
+  const a = state.assigning;
+  const client = (state.coaching?.clients ?? []).find((c) => c.clientId === a?.clientId);
+  if (!a || !client?.assign) return viewSetup();
+
+  const programs = state.boot.programs ?? [];
+  const rows = programs.map((p) => {
+    const at = a.picks.indexOf(p.id);
+    const days = (state.boot.days ?? []).filter((d) => d.programId === p.id).length;
+
+    return `<button class="card card-tap assign-row ${at === -1 ? '' : 'on'}" data-act="assign-pick"
+        data-id="${esc(p.id)}" aria-pressed="${at !== -1}">
+        <span class="grow min-w-0 text-left">
+          <b>${esc(p.name)}</b>
+          <span class="tiny muted block">${days} day${days === 1 ? '' : 's'}</span>
+        </span>
+        ${at === -1
+          ? ''
+          : `<span class="pill pill-good">${a.picks.length > 1 ? `Week ${at + 1}` : 'This one'}</span>`}
+      </button>`;
+  }).join('');
+
+  return `<button class="btn btn-sm btn-ghost" data-act="assign-cancel">‹ Back</button>
+    <h1 class="mt-2">A week for ${esc(client.name)}</h1>
+    <p class="sub">
+      Pick one of your programs for them to train. Pick several and they rotate, one per week,
+      in the order you tap them. Weights you set on a lift in Edit go with it.
+    </p>
+    ${rows || '<div class="empty">You have no programs yet. Build one in Edit first.</div>'}
+    <label class="tiny muted block mt-3.5 mb-1.5" for="assign-note">A note for them (optional)</label>
+    <textarea id="assign-note" class="input" rows="3" data-assign-note
+      placeholder="What to focus on this week">${esc(a.note ?? '')}</textarea>
+    <button class="btn btn-primary btn-block mt-3.5" data-act="assign-send" ${a.picks.length ? '' : 'disabled'}>
+      Send to ${esc(client.name)}
+    </button>
+    <p class="footnote">They are asked before anything changes on their phone, and their own program is kept.</p>`;
 }
 
 function viewSetup() {
@@ -7888,6 +8075,12 @@ function viewEditDay() {
                 value="${e.restSeconds}" aria-label="Rest between sets, in seconds">
               <small>s rest</small>
             </span>
+            <span class="field-suffix">
+              <input type="number" inputmode="decimal" min="0" step="any" data-act="ex-weight" data-i="${i}"
+                value="${e.weight ? showWeight(e.weight, unit()) : ''}" placeholder="auto"
+                aria-label="Start weight for ${esc(e.name)}, in ${esc(unit())}. Leave empty to let the app suggest.">
+              <small>${esc(unit())} start</small>
+            </span>
             <button class="btn btn-sm" data-act="ex-rename" data-i="${i}">✎ rename</button>
           </div>
         </div>
@@ -8815,6 +9008,77 @@ async function setConsent(coachId, key, on) {
     const body = await postJSON(`/api/coaching/${encodeURIComponent(coachId)}/consent`, { [key]: on });
     state.coaching = { coaches: body.coaches ?? [], clients: body.clients ?? [] };
     await db.setMeta('coaching', state.coaching);
+  } catch {
+    toast('Could not reach the server — nothing changed');
+  }
+  render(true);
+}
+
+/**
+ * Send a client their week.
+ *
+ * The screen is redrawn from the server's answer, not from what was sent: the
+ * server decides whether he was allowed, and a row that says "their week from
+ * you" must mean the server has it.
+ */
+async function sendAssignment(clientId, plan) {
+  try {
+    const body = await postJSON(`/api/coaching/${encodeURIComponent(clientId)}/assignment`, plan);
+    state.coaching = { coaches: body.coaches ?? [], clients: body.clients ?? [] };
+    await db.setMeta('coaching', state.coaching);
+    state.assigning = null;
+    state.route = 'setup';
+    toast('Sent. They decide whether to take it.');
+  } catch (err) {
+    toast(err?.message?.includes('allowed') ? 'They have not allowed that' : 'Could not reach the server - nothing was sent');
+  }
+  render(true);
+}
+
+/** Every coaching link, for the admin area. Loaded when that screen is opened. */
+async function loadAdminLinks() {
+  try {
+    const res = await fetch(api('/api/admin/coaching'), { cache: 'no-store', headers: authHeader() });
+    if (!res.ok) throw new Error(String(res.status));
+    state.adminLinks = (await res.json()).links ?? [];
+  } catch {
+    state.adminLinks = [];
+    toast('Could not load the coaching links');
+  }
+  render();
+}
+
+/** Introduce or separate a pair, and redraw from what the server now holds. */
+async function changeAdminLinks(method, path, payload, done) {
+  try {
+    const res = await fetch(api(path), {
+      method,
+      headers: { ...(payload ? { 'content-type': 'application/json' } : {}), ...authHeader() },
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error ?? 'failed');
+    state.adminLinks = body.links ?? [];
+    toast(done);
+  } catch {
+    toast('Could not reach the server — nothing changed');
+  }
+  render(true);
+}
+
+/** End a coaching link from either end. Their log is theirs and is not touched. */
+async function endCoaching(otherId) {
+  if (!otherId) return;
+
+  try {
+    const res = await fetch(api(`/api/coaching/${encodeURIComponent(otherId)}`), {
+      method: 'DELETE', headers: authHeader(),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error ?? 'failed');
+    state.coaching = { coaches: body.coaches ?? [], clients: body.clients ?? [] };
+    await db.setMeta('coaching', state.coaching);
+    toast('Ended');
   } catch {
     toast('Could not reach the server — nothing changed');
   }
@@ -9949,6 +10213,83 @@ view.addEventListener('click', async (e) => {
 
     case 'coach-offer': return offerToCoach(t.dataset.id);
 
+    case 'admin-coaching': {
+      state.route = 'admin-coaching';
+      render(true);
+      // The names for the two pickers come from the same list People shows.
+      if (!state.accounts) loadAccounts();
+      return loadAdminLinks();
+    }
+
+    case 'admin-link': {
+      const coachId = document.querySelector('[data-link-coach]')?.value;
+      const clientId = document.querySelector('[data-link-client]')?.value;
+      if (!coachId || !clientId || coachId === clientId) return toast('Pick two different people');
+      return changeAdminLinks('POST', '/api/admin/coaching', { coachId, clientId }, 'Introduced. The client decides what is shared.');
+    }
+
+    case 'admin-unlink': {
+      if (!confirm(`Separate ${t.dataset.name || 'them'}? Logged workouts are kept.`)) return;
+      return changeAdminLinks('DELETE',
+        `/api/admin/coaching/${encodeURIComponent(t.dataset.coach)}/${encodeURIComponent(t.dataset.client)}`,
+        null, 'Separated');
+    }
+
+    case 'coach-end': {
+      const name = t.dataset.name || 'them';
+      if (!confirm(`End coaching with ${name}? Logged workouts are kept.`)) return;
+      return endCoaching(t.dataset.id);
+    }
+
+    case 'plan-take':
+    case 'plan-skip': {
+      const coachId = t.dataset.coach;
+      const edge = (state.coaching?.coaches ?? []).find((c) => c.coachId === coachId);
+      if (!edge?.assignment) return;
+
+      if (t.dataset.act === 'plan-take') {
+        const taken = adoptPlan(state.boot, state.settings, edge.assignment.plan, coachId, { coachName: edge.name });
+        await updateBoot(taken.boot);
+        state.settings = taken.settings;
+      }
+      // Answered either way, so it is not asked again until he sends another.
+      state.settings = markPlanSeen(state.settings, coachId, edge.assignment.updatedAt);
+      await db.setMeta('settings', state.settings);
+      toast(t.dataset.act === 'plan-take' ? 'Training that now' : 'Left as it was');
+      return render(true);
+    }
+
+    case 'assign-open': {
+      state.assigning = { clientId: t.dataset.id, picks: [], note: '' };
+      state.route = 'assign';
+      return render(true);
+    }
+
+    case 'assign-cancel': {
+      state.assigning = null;
+      state.route = 'setup';
+      return render(true);
+    }
+
+    case 'assign-pick': {
+      const a = state.assigning;
+      if (!a) return;
+      // The repaint below replaces the textarea, so what was typed is read first.
+      a.note = document.querySelector('[data-assign-note]')?.value ?? a.note;
+      const id = t.dataset.id;
+      a.picks = a.picks.includes(id) ? a.picks.filter((x) => x !== id) : [...a.picks, id];
+      return render(true);
+    }
+
+    case 'assign-send': {
+      const a = state.assigning;
+      if (!a) return;
+      const note = document.querySelector('[data-assign-note]')?.value ?? a.note;
+      const plan = buildPlan(state.boot, a.picks, { note });
+      if (!plan) return toast('Pick a program first');
+      return sendAssignment(a.clientId, plan);
+    }
+
     case 'gym-approve': return setGymVisibility(t.dataset.id, 'public');
     case 'gym-reject': return setGymVisibility(t.dataset.id, 'rejected');
 
@@ -10371,6 +10712,13 @@ function applyFieldEdit(target) {
     case 'day-program': d.programId = target.value; break;
     case 'ex-scheme': d.exercises[i].schemeId = target.value; break;
     case 'ex-rest': d.exercises[i].restSeconds = Math.max(0, Number(target.value) || 0); break;
+    case 'ex-weight': {
+      // Stored in canonical pounds like every other weight; empty means "suggest".
+      const lb = target.value.trim() === '' ? null : fromUnit(target.value, unit());
+      if (lb && lb > 0) d.exercises[i].weight = Math.round(lb * 100) / 100;
+      else delete d.exercises[i].weight;
+      break;
+    }
     default: return false;
   }
   markDirty();
