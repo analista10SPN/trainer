@@ -48,7 +48,7 @@ import {
 import {
   buildLocalBootstrap, mergeSeed, upsertDayIn, removeDayFrom, upsertExerciseIn, upsertProgramIn, removeProgramFrom,
   settingsToProfile, profileToSettings, SHARED_SETTINGS,
-  activeProgramIn, moveDayIn } from './lib/bootstrap.js';
+  activeProgramIn, moveDayIn, isUntouchedSeed } from './lib/bootstrap.js';
 import { describeSchedule } from './lib/schedule.js';
 import { smallestStep } from './lib/progression.js';
 import { analyzeAll , ADVICE } from './lib/analysis.js';
@@ -345,7 +345,7 @@ const todayISO = () => {
  * static host.
  */
 /** Shown on the Setup screen so a stale phone can be identified from a distance. */
-const BUILD = 'v83';
+const BUILD = 'v84';
 
 const BASE = new URL('.', document.baseURI).href;
 
@@ -622,7 +622,10 @@ async function sync({ quiet = false } = {}) {
      * it does not.
      */
     const neverSynced = !state.syncedProgramHash;
-    const hadNothing = state.sessions.length === 0;
+    // Decided before the pull changes anything: is this phone's program the
+    // factory one, untouched? See `isUntouchedSeed` for why this replaced
+    // "has nothing logged", which was the first rule and failed within a week.
+    const untouched = isUntouchedSeed(state.boot);
     const sendProgram = Boolean(state.boot) && !neverSynced && programHash !== state.syncedProgramHash;
 
     const res = await fetch(api('/api/sync'), {
@@ -730,24 +733,37 @@ async function sync({ quiet = false } = {}) {
        *
        * This read `if (!state.boot && remote.program)`, which a phone that has
        * booted can never satisfy: the seed is built locally on first launch, so
-       * `state.boot` always exists by the time anybody signs in. The adoption
-       * was unreachable for the replacement phone it was written for.
+       * `state.boot` always exists by the time anybody signs in.
        *
-       * "New to this account" is: never synced a program, and nothing logged
-       * here before this pull. The second half is what protects somebody who
-       * trained on this phone signed-out and then signed in — their program has
-       * workouts behind it and is not the cloud's to replace.
+       * "New to this account" is: has never synced a program, and the program
+       * it holds is the factory one exactly as shipped. Workouts do not come
+       * into it. v82 required nothing to be logged, and a signed-out copy of
+       * the app then had a real workout logged on it at the gym; signing it in
+       * would have uploaded the factory program over the real one. A workout
+       * shows that somebody trained, not that they wrote the program.
        *
-       * Either way the hash is recorded, so the next sync knows where it stands:
-       * the adopted copy is in step and must not be echoed straight back, and a
-       * phone with nothing to adopt is marked as owing the cloud its own.
+       * Three outcomes, and the hash records which:
+       *  - the account has a program and this one is untouched: take it, and
+       *    record it as in step so it is not echoed straight back;
+       *  - the account has none: this phone's copy is the only one, so it is
+       *    marked as owed and goes up on the next sync;
+       *  - both are somebody's work: neither is overwritten. The hash stays
+       *    unset, so this phone keeps its own and uploads nothing until a
+       *    person decides. Two real programs is not a first sync's call.
+       *
+       * Gyms named on this phone before it signed in are carried across, since
+       * the adopted program brings the account's gym list with it.
        */
-      if (remote.program && (!state.boot || (neverSynced && hadNothing))) {
-        await updateBoot(remote.program);
+      if (remote.program && (!state.boot || (neverSynced && untouched))) {
+        const mine = state.boot?.gyms ?? [];
+        const theirs = remote.program.gyms ?? [];
+        const have = new Set(theirs.map((g) => g.id));
+
+        await updateBoot({ ...remote.program, gyms: [...theirs, ...mine.filter((g) => !have.has(g.id))] });
         state.syncedProgramHash = hashOf(state.boot);
         await db.setMeta('programHash', state.syncedProgramHash);
         changed = true;
-      } else if (neverSynced) {
+      } else if (neverSynced && !remote.program) {
         state.syncedProgramHash = 'never-uploaded';
         await db.setMeta('programHash', state.syncedProgramHash);
       }
@@ -10911,7 +10927,29 @@ function needsWelcome() {
  * Train tab followed by a sign-in screen reads as a bug.
  */
 async function noticeInvitation() {
-  const invited = new URLSearchParams(location.search).has('invite');
+  /**
+   * Or a brand-new install opened from its home-screen icon.
+   *
+   * The wall only ever appeared for an address ending in `?invite`, and the
+   * icon does not open that address: the manifest's `start_url` is the plain
+   * one, and a home-screen app has its own storage, so it never saw the flag a
+   * Safari tab had saved. A replacement phone therefore opened a second copy of
+   * the app - signed out, factory program, empty History, syncing nowhere -
+   * while the code had been pasted into the tab. It looked like the account had
+   * lost everything.
+   *
+   * Asked once: `awaitingSignIn` is `undefined` only until somebody answers, and
+   * both signing in and "use it without an account" are answers. An install
+   * that already has workouts is left alone, because it has plainly been in use
+   * and a sign-in wall in front of somebody's training is the worse mistake.
+   */
+  const standalone = navigator.standalone === true
+    || (typeof matchMedia === 'function' && matchMedia('(display-mode: standalone)').matches);
+  const freshInstall = standalone
+    && state.settings.awaitingSignIn === undefined
+    && state.sessions.length === 0;
+
+  const invited = new URLSearchParams(location.search).has('invite') || freshInstall;
   if (!invited || state.settings.authToken?.trim()) return;
   if (state.settings.awaitingSignIn === true) return;
 
