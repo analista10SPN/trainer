@@ -50,6 +50,7 @@ import {
   settingsToProfile, profileToSettings, SHARED_SETTINGS,
   activeProgramIn, moveDayIn, isUntouchedSeed } from './lib/bootstrap.js';
 import { describeSchedule } from './lib/schedule.js';
+import { musclesWorked, bodyMapSvg } from './lib/bodymap.js';
 import { smallestStep } from './lib/progression.js';
 import { analyzeAll , ADVICE } from './lib/analysis.js';
 import { bestE1RM, totalVolume, percentSlope, numeric as numericValue, setRecords } from './lib/strength.js';
@@ -345,7 +346,7 @@ const todayISO = () => {
  * static host.
  */
 /** Shown on the Setup screen so a stale phone can be identified from a distance. */
-const BUILD = 'v84';
+const BUILD = 'v85';
 
 const BASE = new URL('.', document.baseURI).href;
 
@@ -2712,6 +2713,24 @@ function renderStatus() {
  * Each day carries the fact in its `aria-label` as well, because a dot under a
  * number is nothing to somebody who cannot see the dot.
  */
+/**
+ * The muscles a list of lifts trains, drawn.
+ *
+ * A day card names its lifts, which says what you will do and leaves you to
+ * work out what that trains. The picture says it directly, and a week of them
+ * side by side shows what the split leaves out. See `lib/bodymap.js`.
+ *
+ * Wrapped so the size is a class on the container rather than an argument to
+ * the drawing: the same SVG is 40px on a day row and 64px on the card above.
+ */
+function dayMap(slots, size = '') {
+  const worked = musclesWorked(slots, state.boot?.exercises ?? []);
+  return `<span class="bodymap-wrap ${size}">${bodyMapSvg({
+    primary: [...worked.primary],
+    secondary: [...worked.secondary],
+  })}</span>`;
+}
+
 function weekStripMarkup() {
   const names = WEEKDAY_INITIALS;
   const days = weekStrip(state.sessions);
@@ -2796,6 +2815,7 @@ function viewHome() {
                   ${esc(day.exercises.map((e) => e.name).join(' · '))}
                 </div>
               </div>
+              ${dayMap(day.exercises, 'bodymap-lg')}
               <span class="chev chev-lg" aria-hidden="true"></span>
             </div>
           </button>`;
@@ -2846,6 +2866,7 @@ function viewHome() {
                 </div>
                 <div class="names mt-1 truncate">${esc(names)}</div>
               </div>
+              ${dayMap(d.exercises)}
               <span class="chev" aria-hidden="true"></span>
             </div>
           </button>`;
@@ -3209,7 +3230,10 @@ function viewSessionOverview() {
       <button class="btn btn-sm btn-ghost" data-act="finish">Finish</button>
     </div>
 
-    <h1 class="mt-2.5">${esc(a.dayName)}</h1>
+    <div class="row-between ov-head mt-2.5">
+      <h1 class="m-0 grow min-w-0">${esc(a.dayName)}</h1>
+      ${dayMap(exercises, 'bodymap-lg')}
+    </div>
     <p class="sub">${volume.toLocaleString()} lb so far · tap any lift to log it</p>
     ${a.gymName
       ? `<div class="ov-gym tiny muted">at <b>${esc(a.gymName)}</b></div>`
