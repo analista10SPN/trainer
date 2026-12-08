@@ -56,10 +56,10 @@ import { buildPlan, pendingPlans, markPlanSeen, adoptPlan } from './lib/assignme
 import { describeSchedule } from './lib/schedule.js';
 import { musclesWorked, bodyMapSvg } from './lib/bodymap.js';
 import { smallestStep } from './lib/progression.js';
-import { analyzeAll , ADVICE } from './lib/analysis.js';
+import { analyzeAll, groupFindings, ADVICE } from './lib/analysis.js';
 import { bestE1RM, totalVolume, percentSlope, numeric as numericValue, setRecords } from './lib/strength.js';
 import { summaryCacheKey } from './lib/summary.js';
-import { parseReport } from './lib/report.js';
+import { parseReport, byCategory } from './lib/report.js';
 import { nutritionContext, bodyweightTrend } from './lib/nutrition.js';
 import { parseQuickLog } from './lib/quicklog.js';
 import { recoveryReport } from './lib/recovery.js';
@@ -74,7 +74,7 @@ import {
   hideGymIn, showGymIn, visibleGyms,
 } from './lib/gyms.js';
 import { recallLast } from './lib/recall.js';
-import { poseOf } from './lib/poses.js';
+import { figureFor } from './lib/figure.js';
 import { can, actorFrom, roleLabel } from './lib/roles.js';
 import { groupSuspects, machineSuspects, loadUnitSuspects, doubleLoggedWeights, looksPaired }
   from './lib/audit.js';
@@ -276,6 +276,11 @@ const state = {
   /** Which lifts on the Coach screen have their reasoning open. */
   coachOpen: [],
   /**
+   * Muscle groups somebody opened or closed by hand, `{ chest: true }`. A group
+   * not in here follows the default: open when something in it needs work.
+   */
+  coachGroups: {},
+  /**
    * Which folds inside a Setup section are open.
    *
    * In state rather than in the DOM for the same reason `coachOpen` is: every
@@ -350,7 +355,7 @@ const todayISO = () => {
  * static host.
  */
 /** Shown on the Setup screen so a stale phone can be identified from a distance. */
-const BUILD = 'v90';
+const BUILD = 'v91';
 
 const BASE = new URL('.', document.baseURI).href;
 
@@ -2410,15 +2415,17 @@ function groupGlyph(group) {
  * figure is worse than none, because at this size nobody re-reads the name to
  * check it.
  */
-function exerciseFigure(exercise) {
-  const pose = poseOf(exercise);
+function exerciseFigure(exercise, { hero = false } = {}) {
   const region = REGION_OF[normaliseMuscleGroup(exercise?.muscleGroup)] ?? '';
+  const cls = `ex-figure${hero ? ' ex-figure-hero' : ''}${region ? ` figure-${region}` : ''}`;
 
-  if (!pose) return `<span class="ex-figure ${region ? `figure-${region}` : ''}" aria-hidden="true"></span>`;
+  // Only the one big figure moves, and not for somebody who asked for stillness.
+  // SMIL does not listen to `prefers-reduced-motion`, so it is simply not drawn.
+  const animate = hero && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-  return `<span class="ex-figure ${region ? `figure-${region}` : ''}" aria-hidden="true">
-      <svg viewBox="0 0 24 24"><use href="#p-${pose}"/></svg>
-    </span>`;
+  return `<span class="${cls}" aria-hidden="true">${
+    figureFor({ ...exercise, muscleGroup: normaliseMuscleGroup(exercise?.muscleGroup) }, { animate })
+  }</span>`;
 }
 
 /* ================================= views ================================ */
@@ -3533,7 +3540,7 @@ function viewSession() {
     ${exerciseDots(a)}
 
     <div class="row mt-2.5 gap-2.5">
-      ${exerciseFigure(liftFor(ex) ?? ex)}
+      ${exerciseFigure(liftFor(ex) ?? ex, { hero: true })}
       <h1 class="m-0 grow min-w-0">${esc(ex.name)}</h1>
       ${demoButton(ex.exerciseId)}
     </div>
@@ -4666,12 +4673,15 @@ function viewCoach() {
    * `best 173` are what you read *after* deciding to look, and putting five
    * pills on a collapsed row rebuilds the wall this is dismantling.
    */
-  const liftCard = (f) => {
+  const library = new Map((state.boot?.exercises ?? []).map((e) => [e.id, e]));
+
+  const liftCard = (f, { nested = false } = {}) => {
     const open = state.coachOpen.includes(f.exerciseId);
 
-    return `<div class="card p-0 mb-2 lift-row">
+    return `<div class="${nested ? 'lift-nested' : 'card p-0 mb-2'} lift-row">
       <button class="btn btn-block disclosure" data-act="lift-toggle" data-id="${esc(f.exerciseId)}"
           aria-expanded="${open}">
+        ${exerciseFigure(library.get(f.exerciseId) ?? { name: f.name })}
         <span class="grow min-w-0 text-left">
           <b class="t truncate block">${esc(f.name)}</b>
           <span class="pill ${pillFor[f.status] ?? ''}">${labelFor[f.status] ?? f.status}</span>
@@ -4770,13 +4780,66 @@ function viewCoach() {
       </div>
     </div>`;
 
-  const liftCards = (list) => list.map(liftCard).join('');
+  const liftCards = (list) => list.map((f) => liftCard(f)).join('');
+
+  /**
+   * The same verdicts by muscle group.
+   *
+   * His ask: "group the progression by muscle group not only by exercise, that
+   * way we can collapse more stuff". Twenty-four rows become six groups, each
+   * with its own body map, its own split of good and bad, and its lifts inside.
+   * A group opens by default only when something in it needs work, so the list
+   * arrives showing the problems and folding the rest.
+   */
+  const groups = groupFindings(findings, state.boot?.exercises ?? []);
+  // Lower case as the library writes it, so it is one word to translate; the
+  // capital is the stylesheet's.
+  const groupName = (id) => (id === 'other' ? 'Other' : id);
+  const groupOpen = (g) => state.coachGroups[g.group] ?? g.tone !== 'good';
+  const rateText = (n) => `${n > 0 ? '+' : ''}${n}%`;
+  const split = (g) => shareBar([
+    { tone: 'bad', n: g.counts.bad }, { tone: 'warn', n: g.counts.warn }, { tone: 'good', n: g.counts.good },
+  ]);
+  const liftCount = (g) => `${g.lifts.length} ${g.lifts.length === 1 ? 'lift' : 'lifts'}`;
+
+  const groupCard = (g) => {
+    const open = groupOpen(g);
+    return `<div class="card p-0 mb-2 group-card tone-edge-${g.tone}" data-group="${esc(g.group)}">
+      <button class="btn btn-block disclosure" data-act="group-toggle" data-group="${esc(g.group)}"
+          data-open="${open}" aria-expanded="${open}">
+        <span class="bodymap-wrap" aria-hidden="true">${bodyMapSvg({ primary: [g.group] })}</span>
+        <span class="grow min-w-0 text-left">
+          <b class="t block">${esc(groupName(g.group))}</b>
+          <span class="tiny muted">${liftCount(g)}</span>
+          ${split(g)}
+        </span>
+        <span class="lift-rate mono tone-${g.tone}">${rateText(g.rate)}</span>
+        <span class="chev" aria-hidden="true"></span>
+      </button>
+      ${open ? `<div class="group-lifts reveal">${g.lifts.map((f) => liftCard(f, { nested: true })).join('')}</div>` : ''}
+    </div>`;
+  };
+
+  /** The groups as a grid of tiles: the whole body's state in one look. */
+  const muscleTiles = groups.length > 1
+    ? `<h2>By muscle</h2>
+       <div class="muscle-tiles">
+         ${groups.map((g) => `<button class="muscle-tile tone-edge-${g.tone}" data-act="coach-group"
+             data-group="${esc(g.group)}">
+             <span class="bodymap-wrap" aria-hidden="true">${bodyMapSvg({ primary: [g.group] })}</span>
+             <b class="t">${esc(groupName(g.group))}</b>
+             <span class="mono tone-${g.tone}">${rateText(g.rate)}</span>
+             <span class="tiny muted">${liftCount(g)}</span>
+           </button>`).join('')}
+       </div>`
+    : '';
 
   const body = {
     now: `${renderSummary()}
       ${renderWeekFound()}
       ${renderAdaptation()}
       ${renderUnchecked()}
+      ${muscleTiles}
       ${needsWork.length
         ? `<h2>Worth your attention</h2>
            <p class="sub">Stalled or going backwards. Everything else is in Lifts.</p>
@@ -4806,8 +4869,9 @@ function viewCoach() {
          * Now that a row collapses to ~56px the whole list fits in about
          * 1,300px, so there is nothing left to hide and nothing to explain.
          */
-        : `${needsWork.length ? `${adviceFor(needsWork)}${liftCards(needsWork)}` : ''}
-           ${fine.length ? `<h2>Doing fine</h2>${adviceFor(fine)}${liftCards(fine)}` : ''}`}`,
+        : `${needsWork.length ? adviceFor(needsWork) : ''}
+           ${groups.map(groupCard).join('')}
+           ${fine.length && !needsWork.length ? adviceFor(fine) : ''}`}`,
 
     trends: `${overall}${profiles}${movements}${renderHabits()}`,
     body: `${recovery}${feel}`,
@@ -4877,6 +4941,15 @@ function summaryFindings() {
  * as such — because a coach that vanishes on a bad reply is worse than a
  * scruffy one.
  */
+/** What each report category is called, and its mark (24-unit stroke path). */
+const REPORT_CATEGORY = {
+  strength: ['Strength', 'M4 9v6M7 7v10M17 7v10M20 9v6M7 12h10'],
+  recovery: ['Recovery', 'M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z'],
+  nutrition: ['Food', 'M12 3c1 3 5 5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-3-1-5 1-9z'],
+  consistency: ['Consistency', 'M5 6h14v13H5zM5 10h14M9 4v4M15 4v4'],
+  program: ['Program', 'M5 7h14M5 12h14M5 17h9'],
+};
+
 function renderReportBody(r) {
   if (!r) return '';
 
@@ -4887,49 +4960,68 @@ function renderReportBody(r) {
       </div>`;
   }
 
-  const scoreColour = r.score === null
-    ? 'var(--muted)'
-    : r.score >= 65 ? 'var(--good)' : r.score >= 45 ? 'var(--warn)' : 'var(--bad)';
+  const severityTone = { high: 'bad', medium: 'warn', low: 'flat' };
 
-  const severityColour = { high: 'var(--bad)', medium: 'var(--warn)', low: 'var(--muted)' };
+  /**
+   * Sorted by what each finding is about.
+   *
+   * Five findings in a row were "a big block of text" however short each one
+   * was. Under a heading with a mark - Strength, Recovery, Food - the eye finds
+   * the part it came for, and a category with nothing in it is simply absent.
+   */
+  const heading = (category, count) => {
+    const [label, path] = REPORT_CATEGORY[category];
+    return `<div class="report-cat cat-${category}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>
+        <b>${label}</b>${count > 1 ? `<span class="tiny muted mono">${count}</span>` : ''}
+      </div>`;
+  };
 
-  const findings = r.findings
-    .map(
-      (f) => `<div class="px-0 py-2 border-t border-line">
-        <div class="row gap-2 items-start">
-          <span style="color:${severityColour[f.severity]};font-size:16px;line-height:1.2">•</span>
-          <div class="grow min-w-0">
-            <b class="text-sm">${esc(f.title)}</b>
-            ${f.detail ? `<div class="tiny muted mt-0.5">${esc(f.detail)}</div>` : ''}
-          </div>
-        </div>
-      </div>`,
-    )
+  const findings = byCategory(r.findings)
+    .map((g) => `<div class="report-group">
+        ${heading(g.category, g.items.length)}
+        ${g.items.map((f) => `<div class="report-item sev-${f.severity}">
+            <span class="dot dot-${severityTone[f.severity]}" aria-hidden="true"></span>
+            <div class="grow min-w-0">
+              <b class="text-sm">${esc(f.title)}</b>
+              ${f.detail ? `<div class="tiny muted mt-0.5">${esc(f.detail)}</div>` : ''}
+            </div>
+          </div>`).join('')}
+      </div>`)
     .join('');
 
   const recommendations = r.recommendations
     .map(
-      (x, i) => `<div class="px-0 py-2 border-t border-line">
-        <div class="row gap-2 items-start">
-          <span class="tiny mono muted min-w-3.5">${i + 1}</span>
+      (x, i) => `<div class="report-do">
+          <span class="report-step mono">${i + 1}</span>
           <div class="grow min-w-0">
             <b class="text-sm">${esc(x.action)}</b>
             ${x.why ? `<div class="tiny muted mt-0.5">${esc(x.why)}</div>` : ''}
+            <span class="report-tag cat-${x.category}">${REPORT_CATEGORY[x.category][0]}</span>
           </div>
-        </div>
-      </div>`,
+        </div>`,
     )
     .join('');
 
-  return `
-    ${r.score !== null
-      ? `<div class="row gap-3 items-baseline mb-1.5">
-           <span class="mono" style="font-size:30px;font-weight:600;color:${scoreColour}">${r.score}</span>
-           <span class="tiny muted">out of 100 · ${esc(r.status)}</span>
-         </div>`
-      : `<div class="tiny muted mb-1.5">${esc(r.status)}</div>`}
+  const scoreTone = r.score === null ? 'flat' : r.score >= 65 ? 'good' : r.score >= 45 ? 'warn' : 'bad';
 
-    ${r.headline ? `<div class="text-sm">${esc(r.headline)}</div>` : ''}
+  return `
+    <div class="report-head">
+      ${r.score !== null
+        ? `<svg class="score-ring tone-${scoreTone}" viewBox="0 0 64 64" role="img"
+               aria-label="${r.score} out of 100">
+             <circle class="track" cx="32" cy="32" r="27"/>
+             <circle class="value" cx="32" cy="32" r="27" pathLength="100"
+               stroke-dasharray="${r.score} 100" transform="rotate(-90 32 32)"/>
+             <text x="32" y="39" text-anchor="middle">${r.score}</text>
+           </svg>`
+        : ''}
+      <div class="grow min-w-0">
+        <span class="pill pill-${scoreTone === 'flat' ? '' : scoreTone}">${esc(r.status)}</span>
+        ${r.score !== null ? '<span class="tiny muted">out of 100</span>' : ''}
+        ${r.headline ? `<div class="text-sm mt-1.5">${esc(r.headline)}</div>` : ''}
+      </div>
+    </div>
 
     ${findings ? `<div class="tiny muted mt-3"><b>What it found</b></div>${findings}` : ''}
     ${recommendations ? `<div class="tiny muted mt-3"><b>Do next</b></div>${recommendations}` : ''}
@@ -4993,7 +5085,7 @@ function renderSummary() {
     </div>`;
   }
 
-  const stale = s.key !== summaryCacheKey(summaryFindings());
+  const stale = s.key !== summaryCacheKey(summaryFindings(), LOCALE);
 
   return `<div class="card">
     <div class="row-between mb-2">
@@ -5014,7 +5106,7 @@ const SUMMARY_TIMEOUT_MS = 45000;
 
 async function requestSummary() {
   const findings = summaryFindings();
-  const key = summaryCacheKey(findings);
+  const key = summaryCacheKey(findings, LOCALE);
 
   // Keep whatever is on screen. Cancelling, or failing, must not destroy an
   // answer he could still read.
@@ -5031,7 +5123,7 @@ async function requestSummary() {
   try {
     // postJSON throws with the server's own message on a non-2xx, which is
     // already written to be shown to him — "out of credit", "key rejected".
-    const body = await postJSON('/api/summary', { findings }, { signal: controller.signal });
+    const body = await postJSON('/api/summary', { findings, locale: LOCALE }, { signal: controller.signal });
     const text = String(body?.summary ?? '').trim();
 
     state.summary = text
@@ -10159,6 +10251,25 @@ view.addEventListener('click', async (e) => {
     case 'adv-toggle': {
       state.advOpen = !state.advOpen;
       return render(true);
+    }
+
+    case 'group-toggle': {
+      state.coachGroups = { ...state.coachGroups, [t.dataset.group]: t.dataset.open !== 'true' };
+      return render(true);
+    }
+
+    // A muscle tile: straight to that group in Lifts, opened.
+    case 'coach-group': {
+      const group = t.dataset.group;
+      state.coachTab = 'lifts';
+      state.coachFilter = null;
+      state.coachGroups = { ...state.coachGroups, [group]: true };
+      render(true);
+      requestAnimationFrame(() => {
+        [...document.querySelectorAll('.group-card')]
+          .find((el) => el.dataset.group === group)?.scrollIntoView({ block: 'start' });
+      });
+      return;
     }
 
     case 'lift-toggle': {
