@@ -7,7 +7,7 @@
 
 // Bump this on any shell change. A new value purges the old cache on activate,
 // which is what actually delivers a fix to a phone that already installed the app.
-const CACHE = 'trainer-v89';
+const CACHE = 'trainer-v90';
 
 const SHELL = [
   './',
@@ -75,6 +75,9 @@ const SHELL = [
   'lib/assignment.js',
   'lib/liftnotes.js',
   'lib/i18n.js',
+  'lib/localize.js',
+  'lib/pagewords.js',
+  'lib/messages/es-ui.js',
   'lib/draft.js',
   'lib/messages/en.js',
   'lib/messages/es.js',

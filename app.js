@@ -23,7 +23,9 @@ import {
 } from './lib/liftnotes.js';
 import { levelOf, recordsField, uncheckedBy } from './lib/level.js';
 import { showWeight, commitWeight, formatWeight, formatBodyweight, fromUnit } from './lib/units.js';
-import { resolveLocale, translator } from './lib/i18n.js';
+import { LOCALES, LOCALE_CHOICES, chosenLocale, translator } from './lib/i18n.js';
+import { makeLocalizer } from './lib/localize.js';
+import { watchPage } from './lib/pagewords.js';
 import { cloneDay } from './lib/draft.js';
 import { normaliseIntake } from './lib/intake.js';
 import { EXPERIENCE_BUCKETS, rirTargetFor } from './lib/experience.js';
@@ -32,6 +34,7 @@ import { testWeekPlan, testResults, startingWeights, TEST_REPS } from './lib/tes
 import { suggestedStartingWeight, suggestionsFor } from './lib/norms.js';
 import { EN } from './lib/messages/en.js';
 import { ES } from './lib/messages/es.js';
+import { ES_UI } from './lib/messages/es-ui.js';
 import {
   durationStats, consistency, gymFrequency, periodCompare, typicalRange, headlineStats,
   MAX_PLAUSIBLE_MINUTES as MAX_SESSION_MINUTES,
@@ -62,7 +65,7 @@ import { parseQuickLog } from './lib/quicklog.js';
 import { recoveryReport } from './lib/recovery.js';
 import {
   sessionsByDay, monthGrid, liftsInSession, shiftMonth, latestMonth,
-  MONTH_NAMES, WEEKDAY_INITIALS,
+  MONTH_NAMES, weekdayInitials,
 } from './lib/calendar.js';
 import {
   makeGym, recordFix, nearestGym, allMachinesAt, rememberMachine, predictMachine, tracksMachine,
@@ -347,7 +350,7 @@ const todayISO = () => {
  * static host.
  */
 /** Shown on the Setup screen so a stale phone can be identified from a distance. */
-const BUILD = 'v89';
+const BUILD = 'v90';
 
 const BASE = new URL('.', document.baseURI).href;
 
@@ -375,17 +378,70 @@ const unit = () => (state.settings.weightUnit === 'kg' ? 'kg' : 'lb');
 /**
  * The language the app speaks.
  *
- * Resolved from the phone rather than from a setting, for now: nobody has asked
- * to read the app in a language their phone is not already in, and a preference
- * nobody needs is a preference that goes stale.
+ * It was resolved from the phone, once, at load - "nobody has asked to read the
+ * app in a language their phone is not already in". Then somebody did: a phone
+ * that came in English, owned by someone who reads Spanish. So it is a setting
+ * now (`settings.locale`: `'auto'`, `'en'` or `'es'`), saved to the account's
+ * profile so a second phone agrees with the first, and the phone's own language
+ * is only what "automatic" means.
  *
- * Computed once at module load. Changing a phone's language relaunches the app,
- * so there is nothing to react to — and reading `navigator.languages` on every
- * render would put a browser call inside a template literal.
+ * `let`, and reassigned only by `applyLocale`. Every reader below reads it at
+ * call time, so a render after a change is in the new language.
  */
-const LOCALE = resolveLocale(
-  typeof navigator === 'undefined' ? [] : (navigator.languages ?? [navigator.language]),
+const phoneLanguages = () => (
+  typeof navigator === 'undefined' ? [] : (navigator.languages ?? [navigator.language])
 );
+let LOCALE = chosenLocale(null, phoneLanguages());
+
+/** The page dictionaries, by language. English is what the views write. */
+const PAGE_WORDS = { es: ES_UI };
+
+/** Translate one string the page walker cannot see: a `confirm`, a `prompt`. */
+let say = (text) => text;
+let stopTranslating = null;
+
+/**
+ * Bring the app into the language the settings ask for.
+ *
+ * Called at load (the phone's language, before storage has answered), again
+ * once the settings are read, and whenever the choice changes on this phone or
+ * arrives from the account. Returns whether the language actually changed, so
+ * a caller knows if a repaint is owed for the dates and counts that are
+ * formatted in script rather than translated on the page.
+ */
+function applyLocale() {
+  const next = chosenLocale(state.settings?.locale, phoneLanguages());
+  const changed = next !== LOCALE;
+  const words = PAGE_WORDS[next] ?? null;
+
+  LOCALE = next;
+  t = translator(LOCALE, { en: EN, es: ES }, { en: EN });
+  if (typeof document === 'undefined') return changed;
+
+  document.documentElement.lang = next;
+
+  if (!words) {
+    stopTranslating?.();
+    stopTranslating = null;
+    say = (text) => text;
+  } else if (changed || !stopTranslating) {
+    stopTranslating?.();
+    say = makeLocalizer(words);
+    stopTranslating = watchPage(document, say);
+  }
+  return changed;
+}
+
+/**
+ * The browser's own dialogs, which are not in the page and so are never seen by
+ * the page walker. Wrapped once, here, rather than at each of the call sites.
+ */
+if (typeof window !== 'undefined') {
+  for (const name of ['confirm', 'prompt', 'alert']) {
+    const native = window[name]?.bind(window);
+    if (native) window[name] = (message, ...rest) => native(say(message), ...rest);
+  }
+}
 
 /** The plates in the gym, in the unit the gym's plates are stamped in. */
 /**
@@ -405,7 +461,8 @@ const platesNow = () => (unit() === 'kg'
   : (state.settings.availablePlates ?? DEFAULT_PLATES));
 
 /** One string, in that language, falling back to English rather than to its key. */
-const t = translator(LOCALE, { en: EN, es: ES }, { en: EN });
+let t = translator(LOCALE, { en: EN, es: ES }, { en: EN });
+applyLocale();
 
 /**
  * A count with its noun, in the right plural form.
@@ -2735,12 +2792,12 @@ function dayMap(slots, size = '') {
 }
 
 function weekStripMarkup() {
-  const names = WEEKDAY_INITIALS;
+  const names = weekdayInitials(LOCALE);
   const days = weekStrip(state.sessions);
 
   return `<div class="week-strip" role="list" aria-label="This week">
     ${days.map((d) => {
-      // WEEKDAY_INITIALS starts on Sunday; the strip starts on Monday.
+      // The initials start on Sunday; the strip starts on Monday.
       const initial = names[(d.weekday + 1) % 7];
       const said = [d.today ? 'today' : null, d.trained ? 'trained' : d.future ? null : 'no workout']
         .filter(Boolean).join(', ');
@@ -3673,7 +3730,7 @@ function viewHistory() {
 
   const grid = `<div class="calendar">
       <div class="cal-grid">
-        ${WEEKDAY_INITIALS.map((d) => `<div class="cal-dow">${d}</div>`).join('')}
+        ${weekdayInitials(LOCALE).map((d) => `<div class="cal-dow">${d}</div>`).join('')}
         ${cells
           .map((c) => {
             const classes = [
@@ -7316,6 +7373,17 @@ function viewSetup() {
              Not signed in. Everything works on this phone alone — an account is only what
              lets it back up and be read on a second device.
            </div>`}
+      <div class="tiny muted mt-3.5 mb-1.5">Language</div>
+      <div class="tabs lang-tabs" role="group" aria-label="Language">
+        ${LOCALE_CHOICES.map((id) => {
+          const on = (LOCALE_CHOICES.includes(state.settings.locale) ? state.settings.locale : 'auto') === id;
+          // A language is named in itself, so it can be found by somebody who
+          // cannot read the one the app is currently in.
+          const label = { auto: 'Automatic', en: 'English', es: 'Español' }[id];
+          return `<button class="${on ? 'on' : ''}" data-act="language" data-locale="${id}"
+            aria-pressed="${on}" ${id === 'auto' ? '' : 'translate="no"'}>${label}</button>`;
+        }).join('')}
+      </div>
       <label class="row gap-2.5 mt-3.5">
         <input type="checkbox" data-act="video-toggle"
           ${(state.account?.profile?.showExerciseVideo ?? state.settings.showExerciseVideo) ? 'checked' : ''}>
@@ -10206,6 +10274,8 @@ view.addEventListener('click', async (e) => {
     case 'level-basic':
     case 'level-full': return setLevel(t.dataset.act === 'level-full' ? 'full' : 'basic');
 
+    case 'language': return setLanguage(t.dataset.locale);
+
     case 'unit-lb':
     case 'unit-kg': return setWeightUnit(t.dataset.act === 'unit-kg' ? 'kg' : 'lb');
 
@@ -10698,6 +10768,51 @@ async function setLevel(level) {
 }
 
 /**
+ * Choose the language, on this phone first and then on the account.
+ *
+ * The phone first because it has to work with no signal. `localeUnsent` is what
+ * keeps that honest afterwards: the next time the account is read, a choice the
+ * server never heard about is sent again instead of being overwritten by the
+ * server's "nobody chose" - which is what the plain merge rule would do, since
+ * for this one field a null from the server is an answer ("automatic") and not
+ * an absence.
+ */
+async function setLanguage(choice) {
+  if (!LOCALE_CHOICES.includes(choice)) return;
+
+  state.settings.locale = choice;
+  state.settings.localeUnsent = true;
+  await saveSettings();
+
+  applyLocale();
+  render(true);
+
+  if (state.account) await sendLanguage();
+}
+
+async function sendLanguage() {
+  const choice = LOCALE_CHOICES.includes(state.settings.locale) ? state.settings.locale : 'auto';
+
+  state.account = {
+    ...state.account,
+    profile: { ...(state.account.profile ?? {}), locale: choice === 'auto' ? null : choice },
+  };
+  await db.setMeta('account', state.account);
+
+  try {
+    const res = await fetch(api('/api/profile'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...authHeader() },
+      body: JSON.stringify({ locale: choice }),
+    });
+    if (res.ok) {
+      state.settings.localeUnsent = false;
+      await saveSettings();
+    }
+  } catch { /* still marked unsent, so it rides up the next time the account is read */ }
+}
+
+/**
  * Field edits update the draft without re-rendering, which would tear the
  * keyboard away mid-word. Only the first change repaints, to reveal the save bar.
  */
@@ -10971,6 +11086,9 @@ async function boot() {
     state.storageError = String(err?.message ?? err);
   }
 
+  // The settings are in, so a chosen language can replace the phone's.
+  applyLocale();
+
   // The program has to exist before anything renders. Prefer a server on the
   // very first run so an existing PC database wins, but never depend on one:
   // with nothing reachable, build it from the seed bundled in the app.
@@ -11116,6 +11234,26 @@ async function fetchAccount() {
     state.account = { ...account, profile };
     state.accountError = '';
     await db.setMeta('account', state.account);
+
+    /**
+     * The language is the one profile field where the server's null means
+     * something: "follow the phone". So it is taken as written rather than
+     * merged - unless this phone has a choice the server has not heard, in
+     * which case that goes up instead of being lost.
+     */
+    if (state.settings.localeUnsent) {
+      await sendLanguage();
+    } else if (theirs) {
+      const remote = LOCALES.includes(theirs.locale) ? theirs.locale : 'auto';
+      if (state.account.profile) state.account.profile.locale = theirs.locale ?? null;
+      if ((state.settings.locale ?? 'auto') !== remote) {
+        state.settings.locale = remote;
+        await saveSettings();
+        // The page itself is retranslated in place; whoever asked for the
+        // account repaints, which is what picks up dates and counts.
+        applyLocale();
+      }
+    }
 
     /**
      * And back into the settings the estimates actually read.
